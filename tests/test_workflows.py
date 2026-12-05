@@ -250,4 +250,4 @@ def test_mission_json_inventory_report_remains_valid_json(tmp_path: Path):
 
     assert report["mission"]["asset_inventory"]["discovered_count"] == 1
     assert report["mission"]["active_target_probes"] == 0
-    assert not report_text.endswith("\\\\n")
+    assert not report_text.endswith("\\n")
