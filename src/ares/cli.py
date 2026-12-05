@@ -80,7 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
     scope_authorize.add_argument(
         "--invitation-verified",
         action="store_true",
-        help="Confirm a valid invitation for a private program",
+        help="Confirm access; required for private or unknown-visibility programs",
     )
     scope_authorize.add_argument("--note", required=True)
     scope_check = scope_sub.add_parser("check", help="Check one target against scope")
@@ -325,11 +325,33 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rag_sub.add_parser("verify", help="Verify indexed passages and embeddings")
 
+    credentials = subparsers.add_parser(
+        "credentials", help="Manage researcher API tokens in the operating-system keyring"
+    )
+    credentials_sub = credentials.add_subparsers(
+        dest="credentials_command", required=True
+    )
+    credentials_set = credentials_sub.add_parser("set", help="Store a researcher API token securely")
+    credentials_set.add_argument("platform", choices=["bugcrowd"])
+    credentials_delete = credentials_sub.add_parser("delete", help="Delete a stored API token")
+    credentials_delete.add_argument("platform", choices=["bugcrowd"])
+    credentials_status = credentials_sub.add_parser("status", help="Check whether a token is configured")
+    credentials_status.add_argument("platform", choices=["bugcrowd"])
+
     programs = subparsers.add_parser("programs", help="Discover and manage programs")
     programs_sub = programs.add_subparsers(dest="programs_command", required=True)
     discover = programs_sub.add_parser("discover", help="Discover from registered feeds")
     discover.add_argument("--file", type=Path, help="Register and read a local JSON feed")
     discover.add_argument("--name", help="Name this local feed")
+    api_preview = programs_sub.add_parser(
+        "api-preview", help="Preview engagements available through an authenticated researcher API"
+    )
+    api_preview.add_argument("platform", choices=["bugcrowd"])
+    api_preview.add_argument("--limit", type=int, default=100)
+    api_sync = programs_sub.add_parser(
+        "api-sync", help="Synchronize authenticated researcher API programs and published scope"
+    )
+    api_sync.add_argument("platform", choices=["bugcrowd"])
     listing = programs_sub.add_parser("list", help="List stored programs")
     listing.add_argument("--platform")
     search = programs_sub.add_parser("search", help="Search stored programs")
@@ -372,6 +394,121 @@ def build_parser() -> argparse.ArgumentParser:
     update_config.add_argument("--interval-hours", type=int)
     update_config.add_argument("--auto-check", choices=["enable", "disable"])
     update_config.add_argument("--auto-install", choices=["enable", "disable"])
+
+    workflow = subparsers.add_parser(
+        "workflow", help="Run and inspect controlled local workflows"
+    )
+    workflow_sub = workflow.add_subparsers(dest="workflow_command", required=True)
+    workflow_run = workflow_sub.add_parser(
+        "run", help="Run the local preflight, analysis, and report workflow"
+    )
+    workflow_run.add_argument("program_id", type=int)
+    workflow_run.add_argument("--format", choices=["json", "markdown"], default="markdown")
+    workflow_run.add_argument("--output", type=Path)
+    workflow_list = workflow_sub.add_parser("list", help="List workflow runs")
+    workflow_list.add_argument("--program-id", type=int)
+    workflow_list.add_argument("--limit", type=int, default=50)
+    workflow_show = workflow_sub.add_parser("show", help="Show one workflow run")
+    workflow_show.add_argument("run_id", type=int)
+
+    mission = subparsers.add_parser(
+        "mission", help="Plan or run a controlled Bug Bounty analysis mission"
+    )
+    mission_sub = mission.add_subparsers(dest="mission_command", required=True)
+    mission_plan = mission_sub.add_parser(
+        "plan", help="Inspect readiness and planned steps without network activity"
+    )
+    mission_plan.add_argument("program_id", type=int)
+    mission_run = mission_sub.add_parser(
+        "run", help="Run local analysis and reporting for an approved program"
+    )
+    mission_run.add_argument("program_id", type=int)
+    mission_run.add_argument("--format", choices=["json", "markdown"], default="markdown")
+    mission_run.add_argument("--output", type=Path)
+    mission_run.add_argument(
+        "--confirm-passive-discovery",
+        action="store_true",
+        help="Explicitly allow scoped DNS and public certificate-transparency lookups",
+    )
+
+    learning = subparsers.add_parser(
+        "learning", help="Store human feedback and inspect advisory recommendations"
+    )
+    learning_sub = learning.add_subparsers(dest="learning_command", required=True)
+    learning_feedback = learning_sub.add_parser(
+        "feedback", help="Record or list analyst feedback"
+    )
+    feedback_sub = learning_feedback.add_subparsers(
+        dest="feedback_command", required=True
+    )
+    feedback_add = feedback_sub.add_parser("add", help="Record analyst feedback")
+    feedback_add.add_argument("program_id", type=int)
+    feedback_add.add_argument(
+        "feedback_type",
+        choices=[
+            "false_positive", "severity_correction",
+            "recommendation_feedback", "analyst_note",
+        ],
+    )
+    feedback_add.add_argument("--origin", required=True)
+    feedback_add.add_argument(
+        "--details",
+        default="{}",
+        help=(
+            'JSON metadata; recommendation_feedback may include '
+            '"assessment": "helpful", "not_helpful", or "incorrect"'
+        ),
+    )
+    feedback_add.add_argument(
+        "--confirm-human-review", dest="human_validated", action="store_true",
+        help="Mark this feedback as explicitly reviewed by a human",
+    )
+    feedback_list = feedback_sub.add_parser("list", help="List stored feedback")
+    feedback_list.add_argument("--program-id", type=int)
+    feedback_list.add_argument("--limit", type=int, default=100)
+    learning_recommend = learning_sub.add_parser(
+        "recommend", help="Generate deterministic advisory recommendations"
+    )
+    learning_recommend.add_argument("program_id", type=int)
+    learning_recommend.add_argument("--history-limit", type=int, default=10)
+    learning_history = learning_sub.add_parser(
+        "history", help="Inspect verified local analysis history and trends"
+    )
+    learning_history.add_argument("program_id", type=int)
+    learning_history.add_argument("--limit", type=int, default=10)
+
+    learning_experience = learning_sub.add_parser("experience", help="Manage long-term experiences")
+    experience_sub = learning_experience.add_subparsers(dest="experience_command", required=True)
+    experience_add = experience_sub.add_parser("add")
+    experience_add.add_argument("experience_type")
+    experience_add.add_argument("description")
+    experience_add.add_argument("--evidence", default="{}")
+    experience_add.add_argument("--confirm-human-review", dest="human_validated", action="store_true")
+    experience_list = experience_sub.add_parser("list")
+    experience_list.add_argument("--validated-only", action="store_true")
+    experience_list.add_argument("--limit", type=int, default=100)
+    learning_sub.add_parser("performance")
+    learning_sub.add_parser("train")
+    learning_model = learning_sub.add_parser("model", help="Review a statistical candidate")
+    model_sub = learning_model.add_subparsers(dest="model_command", required=True)
+    model_approve = model_sub.add_parser("approve", help="Approve candidate for future evaluation only")
+    model_approve.add_argument("model_version_id", type=int)
+    model_approve.add_argument("--confirm-human-review", action="store_true", required=True)
+    monitor = subparsers.add_parser("monitor", help="Monitor public CVE advisories")
+    monitor_sub = monitor.add_subparsers(dest="monitor_command", required=True)
+    monitor_cve = monitor_sub.add_parser("cve")
+    monitor_cve_sub = monitor_cve.add_subparsers(dest="monitor_cve_command", required=True)
+    monitor_cve_sub.add_parser("status")
+    monitor_add = monitor_cve_sub.add_parser("add")
+    monitor_add.add_argument("keyword")
+    monitor_remove = monitor_cve_sub.add_parser("remove")
+    monitor_remove.add_argument("keyword")
+    monitor_config = monitor_cve_sub.add_parser("config")
+    monitor_config.add_argument("--enabled", choices=["enable", "disable"])
+    monitor_config.add_argument("--interval-hours", type=int)
+    monitor_cve_sub.add_parser("run")
+    monitor_cve_sub.add_parser("run-due")
+    subparsers.add_parser("dashboard", help="Show the read-only Phase 7 dashboard")
     return parser
 
 
@@ -672,6 +809,230 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError, sqlite3.Error) as exc:
             print(f"Report error: {exc}", file=sys.stderr)
             logger.error("Report generation failed: %s", exc)
+            return 1
+
+    if args.command == "monitor":
+        from .adaptive import AdaptiveService
+        service = AdaptiveService(storage)
+        try:
+            command = args.monitor_cve_command
+            if command == "status": result = service.monitor_status()
+            elif command == "add": result = service.watch_keyword(args.keyword)
+            elif command == "remove": result = service.watch_keyword(args.keyword, remove=True)
+            elif command == "config":
+                result = service.configure_monitor(
+                    enabled=(args.enabled == "enable") if args.enabled is not None else None,
+                    interval_hours=args.interval_hours)
+            elif command == "run": result = service.run_cve_monitor(force=True)
+            else: result = service.run_cve_monitor(force=False)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return int(result.get("status") == "partial")
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            print(f"Monitor error: {exc}", file=sys.stderr)
+            logger.error("CVE monitor failed: %s", exc)
+            return 1
+
+    if args.command == "dashboard":
+        from .adaptive import AdaptiveService
+        try:
+            print(json.dumps(AdaptiveService(storage).dashboard(), indent=2, ensure_ascii=False))
+            return 0
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            print(f"Dashboard error: {exc}", file=sys.stderr)
+            logger.error("Dashboard failed: %s", exc)
+            return 1
+
+    if args.command == "learning":
+        from .adaptive import AdaptiveService
+        from .learning import LearningError, LearningService
+
+        service = LearningService(storage)
+        adaptive = AdaptiveService(storage)
+        try:
+            if args.learning_command == "experience":
+                if args.experience_command == "add":
+                    result = adaptive.add_experience(args.experience_type, args.description,
+                        evidence=args.evidence, human_validated=args.human_validated)
+                else:
+                    result = adaptive.list_experiences(validated_only=args.validated_only, limit=args.limit)
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+                return 0
+            if args.learning_command == "performance":
+                print(json.dumps(adaptive.recommendation_performance(), indent=2, ensure_ascii=False))
+                return 0
+            if args.learning_command == "train":
+                result = adaptive.train_recommendation_model()
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+                return int(result.get("status") not in {"candidate_created", "insufficient_data", "insufficient_class_balance"})
+            if args.learning_command == "model":
+                result = adaptive.approve_candidate_model(args.model_version_id, confirmed=args.confirm_human_review)
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+                return 0
+            if args.learning_command == "feedback":
+                if args.feedback_command == "add":
+                    try:
+                        details = json.loads(args.details)
+                    except json.JSONDecodeError as exc:
+                        raise LearningError("--details must be valid JSON") from exc
+                    result = service.add_feedback(
+                        args.program_id,
+                        args.feedback_type,
+                        origin=args.origin,
+                        details=details,
+                        human_validated=args.human_validated,
+                    )
+                else:
+                    result = service.list_feedback(
+                        program_id=args.program_id, limit=args.limit
+                    )
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+                return 0
+            if args.learning_command == "recommend":
+                print(json.dumps(
+                    service.recommendations(
+                        args.program_id, history_limit=args.history_limit
+                    ),
+                    indent=2,
+                    ensure_ascii=False,
+                ))
+                return 0
+            if args.learning_command == "history":
+                print(json.dumps(
+                    service.history(args.program_id, limit=args.limit),
+                    indent=2,
+                    ensure_ascii=False,
+                ))
+                return 0
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            print(f"Learning error: {exc}", file=sys.stderr)
+            logger.error("Learning operation failed: %s", exc)
+            return 1
+
+    if args.command == "mission":
+        from .workflows import WorkflowError, WorkflowService
+
+        service = WorkflowService(storage, report_dir=settings.home / "reports")
+        try:
+            if args.mission_command == "plan":
+                program = DiscoveryService(storage).get_program(args.program_id)
+                if program is None:
+                    raise ValueError(f"Unknown program id: {args.program_id}")
+                approval = ScopeManager(storage).approval(args.program_id)
+                with storage.connect() as connection:
+                    scope_rows = connection.execute(
+                        "SELECT rule FROM scopes WHERE program_id=? "
+                        "AND rule_type='included' AND allowed=1 ORDER BY rule",
+                        (args.program_id,),
+                    ).fetchall()
+                    included = len(scope_rows)
+                    first_scope_rule = scope_rows[0]["rule"] if scope_rows else None
+                invitation_verified = (
+                    program["visibility"] != "private" or bool(program["invitation_valid"])
+                )
+                scope_current = bool(
+                    approval and approval["policy_reviewed"] and first_scope_rule
+                    and ScopeManager(storage).check(
+                        args.program_id,
+                        first_scope_rule,
+                        action="passive_recon",
+                        active=False,
+                    ).allowed
+                )
+                connectors = [
+                    {
+                        "platform": "hackerone",
+                        "status": "api_documented_credentials_required",
+                        "endpoint": "GET https://api.hackerone.com/v1/hackers/programs",
+                        "credentials": "Hacker API username and token",
+                    },
+                    {
+                        "platform": "bugcrowd",
+                        "status": "api_documented_credentials_required",
+                        "endpoint": "GET https://hacker-api.bugcrowd.com/v1/engagements",
+                        "credentials": "Hacker API token and verified researcher identity",
+                    },
+                    {
+                        "platform": "intigriti",
+                        "status": "researcher_api_beta_credentials_required",
+                        "endpoint": "Researcher API v1",
+                        "credentials": "Researcher personal access token",
+                    },
+                ]
+                print(json.dumps({
+                    "program_id": args.program_id,
+                    "program": program["name"],
+                    "status": program["status"],
+                    "policy_url": program["policy_url"],
+                    "included_scope_rules": included,
+                    "policy_reviewed": bool(approval and approval["policy_reviewed"]),
+                    "invitation_verified": invitation_verified,
+                    "scope_approval_current": scope_current,
+                    "platform_connectors": connectors,
+                    "planned_steps": [
+                        "preflight",
+                        *(
+                            ["passive_asset_inventory"]
+                            if storage.get_setting("network_mode", "direct") == "direct"
+                            else ["passive_asset_inventory_skipped_network_mode"]
+                        ),
+                        "local_analysis",
+                        "local_report",
+                    ],
+                    "active_target_probes": "not part of automatic mission execution",
+                    "ready_for_local_analysis": bool(
+                        program["status"] == "active" and included > 0
+                        and approval and approval["policy_reviewed"]
+                        and invitation_verified and scope_current
+                    ),
+                }, indent=2, ensure_ascii=False))
+                return 0
+            result = service.run(
+                args.program_id,
+                report_format=args.format,
+                output=args.output,
+                discover_assets=args.confirm_passive_discovery,
+            )
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            print(f"Mission error: {exc}", file=sys.stderr)
+            logger.error("Mission operation failed: %s", exc)
+            return 1
+
+    if args.command == "workflow":
+        from .workflows import WorkflowError, WorkflowService
+
+        service = WorkflowService(storage, report_dir=settings.home / "reports")
+        try:
+            if args.workflow_command == "run":
+                result = service.run(
+                    args.program_id, report_format=args.format, output=args.output
+                )
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+                return 0
+            if args.workflow_command == "list":
+                print(
+                    json.dumps(
+                        service.list_runs(
+                            program_id=args.program_id, limit=args.limit
+                        ),
+                        indent=2,
+                        ensure_ascii=False,
+                    )
+                )
+                return 0
+            if args.workflow_command == "show":
+                print(
+                    json.dumps(
+                        service.get_run(args.run_id),
+                        indent=2,
+                        ensure_ascii=False,
+                    )
+                )
+                return 0
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            print(f"Workflow error: {exc}", file=sys.stderr)
+            logger.error("Workflow operation failed: %s", exc)
             return 1
 
     if args.command == "intel":
@@ -1089,9 +1450,75 @@ def main(argv: list[str] | None = None) -> int:
             logger.error("RAG operation failed: %s", exc)
             return 1
 
+    if args.command == "credentials":
+        from getpass import getpass
+        from .secrets import SecretStore
+
+        try:
+            secret_name = f"researcher_api:{args.platform}:token"
+            secrets = SecretStore()
+            if args.credentials_command == "set":
+                token = getpass(f"{args.platform.title()} researcher API token: ").strip()
+                if not token:
+                    raise ValueError("An empty API token cannot be stored")
+                secrets.set(secret_name, token)
+                print(f"{args.platform.title()} API token stored in the OS keyring")
+            elif args.credentials_command == "delete":
+                if secrets.get(secret_name) is None:
+                    print(f"{args.platform.title()} API token was not configured")
+                else:
+                    secrets.delete(secret_name)
+                    print(f"{args.platform.title()} API token deleted")
+            else:
+                print(
+                    f"{args.platform.title()} API token: "
+                    f"{'configured' if secrets.get(secret_name) else 'not configured'}"
+                )
+            return 0
+        except Exception as exc:
+            print(f"Credential error: {type(exc).__name__}: {exc}", file=sys.stderr)
+            logger.error("Credential operation failed: %s", type(exc).__name__)
+            return 1
+
     if args.command == "programs":
         service = DiscoveryService(storage)
         try:
+            if args.programs_command == "api-sync":
+                if args.platform != "bugcrowd":
+                    raise ValueError("Unsupported researcher API platform")
+                return int(not _print_sync_results(service.sync_bugcrowd()))
+            if args.programs_command == "api-preview":
+                from .discovery.api import BugcrowdResearcherAPI
+                from .secrets import SecretStore
+
+                token = SecretStore().get("researcher_api:bugcrowd:token")
+                if not token:
+                    raise ValueError(
+                        "No Bugcrowd token configured. Run: ares credentials set bugcrowd"
+                    )
+                records = BugcrowdResearcherAPI(token).list_engagements(limit=args.limit)
+                print(json.dumps(
+                    {
+                        "platform": "bugcrowd",
+                        "mode": "read_only_preview",
+                        "count": len(records),
+                        "engagements": [
+                            {
+                                "id": item.external_id,
+                                "name": item.name,
+                                "code": item.code,
+                                "state": item.state,
+                                "type": item.engagement_type,
+                                "updated_at": item.updated_at,
+                                "scope_available": bool(item.scope_url),
+                            }
+                            for item in records
+                        ],
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                ))
+                return 0
             if args.programs_command == "discover":
                 source_id = None
                 if args.file:

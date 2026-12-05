@@ -20,8 +20,11 @@ SAFE_TARGET_ACTIONS = frozenset(
         "analyze_tls_observation",
         "http_head",
         "tls_handshake",
+        "active_scan",
     }
 )
+
+ACTIVE_TARGET_ACTIONS = frozenset({"http_head", "tls_handshake", "active_scan"})
 
 
 class ScopeError(ValueError):
@@ -71,19 +74,23 @@ class ScopeManager:
             raise ScopeError("Approver name is invalid")
         with self.storage.connect() as connection:
             program = connection.execute(
-                "SELECT id, name, status, visibility FROM programs WHERE id=?",
+                "SELECT id, name, status, visibility, platform FROM programs WHERE id=?",
                 (program_id,),
             ).fetchone()
             if program is None:
                 raise ScopeError(f"Unknown program id: {program_id}")
             if str(program["status"]).casefold() != "active":
                 raise ScopeError("Only programs with an active status can be approved")
-            if (
+            requires_access_confirmation = (
                 str(program["visibility"]).casefold() == "private"
-                and not invitation_verified
-            ):
+                or (
+                    str(program["platform"]).casefold() == "bugcrowd"
+                    and str(program["visibility"]).casefold() != "public"
+                )
+            )
+            if requires_access_confirmation and not invitation_verified:
                 raise ScopeError(
-                    "Private programs require an explicitly verified invitation"
+                    "Private-program invitation or unknown-visibility access must be explicitly verified"
                 )
             rules = connection.execute(
                 "SELECT rule, rule_type, allowed FROM scopes WHERE program_id=? "
@@ -153,6 +160,9 @@ class ScopeManager:
             if action not in SAFE_TARGET_ACTIONS:
                 reason = "action is not in the supported target-operation allowlist"
                 raise ScopeError(reason)
+            if action in ACTIVE_TARGET_ACTIONS and not active:
+                reason = "this action requires active authorization"
+                raise ScopeError(reason)
             parsed_target = _parse_target(target)
             normalized_target = parsed_target.host
             if parsed_target.port is not None:
@@ -162,7 +172,7 @@ class ScopeManager:
                 raise ScopeError(reason)
             with self.storage.connect() as connection:
                 program = connection.execute(
-                    "SELECT id, name, status, visibility FROM programs WHERE id=?",
+                    "SELECT id, name, status, visibility, platform FROM programs WHERE id=?",
                     (program_id,),
                 ).fetchone()
                 if program is None:
@@ -182,10 +192,16 @@ class ScopeManager:
                     ):
                         reason = "program scope changed since policy approval"
                     elif (
-                        str(program["visibility"]).casefold() == "private"
+                        (
+                            str(program["visibility"]).casefold() == "private"
+                            or (
+                                str(program["platform"]).casefold() == "bugcrowd"
+                                and str(program["visibility"]).casefold() != "public"
+                            )
+                        )
                         and not approval["invitation_verified"]
                     ):
-                        reason = "private-program invitation is not verified"
+                        reason = "private-program invitation or unknown-visibility access is not verified"
                     else:
                         rules = connection.execute(
                             "SELECT rule, rule_type, allowed FROM scopes "
@@ -241,7 +257,9 @@ class ScopeManager:
                         "per-target active probe rate limit: wait at least "
                         f"{self.ACTIVE_PROBE_INTERVAL.total_seconds():g} seconds"
                     )
-        except (ScopeError, TypeError, ValueError):
+        except ScopeError as exc:
+            reason = str(exc)
+        except (TypeError, ValueError):
             reason = "target or scope could not be safely verified"
 
         self.storage.audit(
