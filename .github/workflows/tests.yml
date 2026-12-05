@@ -39,6 +39,8 @@ jobs:
       - name: Verify wheel contents
         run: >-
           python -c "from pathlib import Path; import zipfile; wheels=list(Path('dist').glob('ares-*.whl')); assert len(wheels)==1; archive=zipfile.ZipFile(wheels[0]); names=archive.namelist(); assert 'ares/cli.py' in names; assert any(name.endswith('.dist-info/METADATA') for name in names)"
+      - name: Install wheel in clean environment and smoke-test CLI
+        run: python scripts/verify_wheel_install.py
       - name: Run complete test suite
         run: python -m pytest -ra
       - name: Compile Python sources and tests
