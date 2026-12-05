@@ -176,7 +176,7 @@ class WorkflowService:
                         "active_target_probes": 0,
                     }
                     report_path.write_text(
-                        json.dumps(report_document, indent=2, ensure_ascii=False) + "\\n",
+                        json.dumps(report_document, indent=2, ensure_ascii=False) + "\n",
                         encoding="utf-8",
                     )
                 else:
@@ -198,7 +198,7 @@ class WorkflowService:
                             f"- Lookup issue for {issue['target']} ({issue['source']}): {issue['error']}"
                         )
                     with report_path.open("a", encoding="utf-8") as stream:
-                        stream.write("\\n".join(asset_lines) + "\\n")
+                        stream.write("\n".join(asset_lines) + "\n")
             report_hash = hashlib.sha256(
                 report_path.read_bytes()
             ).hexdigest()
