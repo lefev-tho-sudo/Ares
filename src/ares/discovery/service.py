@@ -20,6 +20,8 @@ from ..storage import Storage
 DEFAULT_INTERVAL_HOURS = 6
 STALE_LOCK_AFTER = timedelta(hours=1)
 BUGCROWD_SOURCE_URI = "bugcrowd-api://engagements"
+HACKERONE_SOURCE_URI = "hackerone-api://programs"
+INTIGRITI_SOURCE_URI = "intigriti-api://programs"
 _PROCESS_LOCK = threading.Lock()
 
 
@@ -84,6 +86,32 @@ class DiscoveryService:
         source_id = self.register_bugcrowd_source()
         return self.sync_all(source_id)
 
+    def register_hackerone_source(self) -> int:
+        return self._register_api_source("HackerOne Researcher API", "hackerone-api", HACKERONE_SOURCE_URI)
+
+    def register_intigriti_source(self) -> int:
+        return self._register_api_source("Intigriti Researcher API", "intigriti-api", INTIGRITI_SOURCE_URI)
+
+    def _register_api_source(self, name: str, source_type: str, source_uri: str) -> int:
+        now = now_utc()
+        with self.storage.connect() as connection:
+            connection.execute(
+                "INSERT INTO discovery_sources(name, source_type, source_uri, added_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(source_uri) DO UPDATE SET "
+                "enabled=1, name=excluded.name",
+                (name, source_type, source_uri, now),
+            )
+            row = connection.execute(
+                "SELECT id FROM discovery_sources WHERE source_uri=?", (source_uri,)
+            ).fetchone()
+        return int(row["id"])
+
+    def sync_hackerone(self) -> list[SyncResult]:
+        return self.sync_all(self.register_hackerone_source())
+
+    def sync_intigriti(self) -> list[SyncResult]:
+        return self.sync_all(self.register_intigriti_source())
+
     def list_sources(self) -> list[sqlite3.Row]:
         with self.storage.connect() as connection:
             return list(
@@ -107,6 +135,8 @@ class DiscoveryService:
                         continue
                     if source["source_type"] == "bugcrowd-api":
                         results.append(self._sync_bugcrowd_source(source))
+                    elif source["source_type"] in {"hackerone-api", "intigriti-api"}:
+                        results.append(self._sync_researcher_source(source))
                     else:
                         connector = LocalJsonConnector(
                             Path(source["source_uri"]), source["name"]
@@ -117,8 +147,13 @@ class DiscoveryService:
                     enabled_sources = {
                         row["source_type"] for row in self.list_sources() if row["enabled"]
                     }
+                    active_source_types = {
+                        "hackerone": "hackerone-api",
+                        "bugcrowd": "bugcrowd-api",
+                        "intigriti": "intigriti-api",
+                    }
                     for connector in platform_connectors():
-                        if connector.name == "bugcrowd" and "bugcrowd-api" in enabled_sources:
+                        if active_source_types.get(connector.name) in enabled_sources:
                             continue
                         results.append(
                             self._record_disabled_connector(
@@ -362,7 +397,244 @@ class DiscoveryService:
                 inserted=counts[0], updated=counts[1], unchanged=counts[2],
                 scope_changes=counts[3],
             )
-        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+        except (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError, TypeError) as exc:
+            completed = now_utc()
+            error = str(exc)[:2_000]
+            with self.storage.connect() as connection:
+                connection.execute(
+                    "UPDATE sync_runs SET completed_at=?, status='failed', error=? WHERE id=?",
+                    (completed, error, run_id),
+                )
+                connection.execute(
+                    "UPDATE discovery_sources SET last_attempt_at=?, last_status='failed', "
+                    "last_error=? WHERE id=?",
+                    (completed, error, source["id"]),
+                )
+            return SyncResult(source_name=source["name"], status="failed", error=error)
+
+
+    def _sync_researcher_source(self, source: sqlite3.Row) -> SyncResult:
+        """Synchronize a documented researcher API using read-only requests only."""
+        from .researcher_apis import HackerOneResearcherAPI, IntigritiResearcherAPI
+        from ..secrets import SecretStore
+
+        source_type = source["source_type"]
+        platform = "hackerone" if source_type == "hackerone-api" else "intigriti"
+        started = now_utc()
+        with self.storage.connect() as connection:
+            cursor = connection.execute(
+                "INSERT INTO sync_runs(source_name, started_at, status) VALUES (?, ?, 'running')",
+                (source["name"], started),
+            )
+            run_id = int(cursor.lastrowid)
+        try:
+            secrets = SecretStore()
+            if platform == "hackerone":
+                username = secrets.get("researcher_api:hackerone:username")
+                token = secrets.get("researcher_api:hackerone:token")
+                if not username or not token:
+                    raise ValueError(
+                        "HackerOne credentials are missing; run: ares credentials set hackerone"
+                    )
+                client = HackerOneResearcherAPI(username, token)
+                raw_programs = client.list_programs(limit=500)
+            else:
+                token = secrets.get("researcher_api:intigriti:token")
+                if not token:
+                    raise ValueError(
+                        "Intigriti token is missing; run: ares credentials set intigriti"
+                    )
+                client = IntigritiResearcherAPI(token)
+                raw_programs = client.list_programs(limit=500)
+
+            programs: list[Program] = []
+            for raw in raw_programs:
+                if platform == "hackerone":
+                    attributes = raw["attributes"]
+                    handle = attributes.get("handle")
+                    name = attributes.get("name")
+                    if not isinstance(handle, str) or not handle.strip() or not isinstance(name, str) or not name.strip():
+                        raise ValueError("HackerOne returned a program without a valid handle or name")
+                    scopes = client.get_structured_scopes(handle)
+                    included: list[str] = []
+                    excluded: list[str] = []
+                    scope_available = True
+                    for item in scopes:
+                        attrs = item["attributes"]
+                        target = attrs.get("asset_identifier")
+                        eligible = attrs.get("eligible_for_submission")
+                        if not isinstance(target, str) or not target.strip() or not isinstance(eligible, bool):
+                            scope_available = False
+                            break
+                        (included if eligible else excluded).append(target.strip())
+                    state = str(attributes.get("submission_state") or "").casefold()
+                    program_status = (
+                        "active" if state in {"open", "accepting_submissions"}
+                        else "paused" if state in {"paused", "closed"}
+                        else "unknown"
+                    )
+                    if not scope_available:
+                        program_status = "scope_unavailable"
+                        included, excluded = [], []
+                    visibility_state = str(attributes.get("state") or "").casefold()
+                    visibility = (
+                        "public" if visibility_state == "public_mode"
+                        else "private" if visibility_state == "private_mode"
+                        else "unknown"
+                    )
+                    supplied_url = attributes.get("url")
+                    official_url = _safe_platform_url(supplied_url, "hackerone.com") or (
+                        f"https://hackerone.com/{urllib.parse.quote(handle, safe='')}"
+                    )
+                    metadata = {
+                        "source": "HackerOne Hacker API v1",
+                        "scope_available": scope_available,
+                        "submission_state": attributes.get("submission_state"),
+                        "program_state": attributes.get("state"),
+                        "policy_review_required": True,
+                    }
+                    programs.append(Program(
+                        external_id=str(raw.get("id") or handle),
+                        name=name.strip(),
+                        company=None,
+                        platform=platform,
+                        official_url=official_url,
+                        description=(attributes.get("policy")[:3000] if isinstance(attributes.get("policy"), str) else None),
+                        status=program_status,
+                        program_type="bug_bounty",
+                        visibility=visibility,
+                        in_scope=tuple(included),
+                        out_of_scope=tuple(excluded),
+                        access_conditions=json.dumps(metadata, ensure_ascii=False, sort_keys=True),
+                        invitation_valid=False,
+                        source_created_at=attributes.get("created_at") if isinstance(attributes.get("created_at"), str) else None,
+                        source_updated_at=attributes.get("updated_at") if isinstance(attributes.get("updated_at"), str) else None,
+                        provenance=HACKERONE_SOURCE_URI,
+                    ))
+                else:
+                    identifier = raw.get("id") or raw.get("programId")
+                    if identifier is None:
+                        raise ValueError("Intigriti returned a program without an ID")
+                    identifier = str(identifier)
+                    detail_payload = client.get_program(identifier)
+                    detail = detail_payload.get("record") or detail_payload.get("data") or detail_payload
+                    if not isinstance(detail, dict):
+                        raise ValueError("Intigriti returned an invalid program detail")
+                    handle = detail.get("handle") or raw.get("handle") or identifier
+                    name = detail.get("name") or raw.get("name")
+                    if not isinstance(name, str) or not name.strip():
+                        raise ValueError("Intigriti returned a program without a valid name")
+                    domains_info = detail.get("domains")
+                    domains_version = (
+                        detail.get("domainsVersionId") or detail.get("domains_version_id")
+                        or detail.get("domainVersionId") or detail.get("domain_version_id")
+                        or (domains_info.get("versionId") if isinstance(domains_info, dict) else None)
+                    )
+                    included, excluded = [], []
+                    scope_available = False
+                    if isinstance(domains_version, (str, int)) and str(domains_version):
+                        domain_records = client.get_domains(identifier, str(domains_version))
+                        scope_available = True
+                        for domain in domain_records:
+                            target = domain.get("endpoint") or domain.get("asset") or domain.get("domain")
+                            out_flag = domain.get("outOfScope", domain.get("isOutOfScope"))
+                            in_flag = domain.get("inScope")
+                            if isinstance(out_flag, bool):
+                                allowed = not out_flag
+                            elif isinstance(in_flag, bool):
+                                allowed = in_flag
+                            else:
+                                scope_available = False
+                                break
+                            if not isinstance(target, str) or not target.strip():
+                                scope_available = False
+                                break
+                            (included if allowed else excluded).append(target.strip())
+                    if not scope_available:
+                        included, excluded = [], []
+                    status_value = detail.get("status") or raw.get("status")
+                    if isinstance(status_value, dict):
+                        status_value = status_value.get("value") or status_value.get("name")
+                    status_text = str(status_value or "").casefold()
+                    program_status = (
+                        "active" if status_text in {"open", "active", "1"}
+                        else "paused" if status_text in {"paused", "on hold"}
+                        else "inactive" if status_text in {"closed", "archived", "inactive"}
+                        else "unknown"
+                    )
+                    if not scope_available:
+                        program_status = "scope_unavailable"
+                    rules_info = detail.get("rulesOfEngagement") or detail.get("rules_of_engagement")
+                    rules_version = (
+                        detail.get("rulesOfEngagementVersionId")
+                        or detail.get("rules_of_engagement_version_id")
+                        or (rules_info.get("versionId") if isinstance(rules_info, dict) else None)
+                    )
+                    rules_summary = None
+                    if isinstance(rules_version, (str, int)) and str(rules_version):
+                        rules_payload = client.get_rules_of_engagement(identifier, str(rules_version))
+                        rules_summary = rules_payload.get("description") or rules_payload.get("rulesOfEngagement")
+                    supplied_url = detail.get("url") or detail.get("programUrl") or raw.get("url")
+                    safe_handle = urllib.parse.quote(str(handle), safe="")
+                    official_url = _safe_platform_url(supplied_url, "app.intigriti.com") or (
+                        f"https://app.intigriti.com/programs/{safe_handle}/{safe_handle}/detail"
+                    )
+                    metadata = {
+                        "source": "Intigriti Researcher API v1 beta",
+                        "scope_available": scope_available,
+                        "domains_version_id": str(domains_version) if domains_version is not None else None,
+                        "rules_version_id": str(rules_version) if rules_version is not None else None,
+                        "rules_of_engagement": rules_summary[:2500] if isinstance(rules_summary, str) else None,
+                        "policy_review_required": True,
+                    }
+                    programs.append(Program(
+                        external_id=identifier,
+                        name=name.strip(),
+                        company=(
+                            detail.get("companyName") or detail.get("company")
+                            if isinstance(detail.get("companyName") or detail.get("company"), str)
+                            else None
+                        ),
+                        platform=platform,
+                        official_url=official_url,
+                        description=detail.get("description") if isinstance(detail.get("description"), str) else None,
+                        status=program_status,
+                        program_type="bug_bounty",
+                        visibility="unknown",
+                        in_scope=tuple(included),
+                        out_of_scope=tuple(excluded),
+                        access_conditions=json.dumps(metadata, ensure_ascii=False, sort_keys=True)[:3900],
+                        invitation_valid=False,
+                        source_created_at=detail.get("createdAt") if isinstance(detail.get("createdAt"), str) else None,
+                        source_updated_at=detail.get("updatedAt") if isinstance(detail.get("updatedAt"), str) else None,
+                        provenance=INTIGRITI_SOURCE_URI,
+                    ))
+
+            feed = FeedResult(
+                programs=tuple(programs),
+                source_name=source["name"],
+                provenance=HACKERONE_SOURCE_URI if platform == "hackerone" else INTIGRITI_SOURCE_URI,
+                complete_snapshot=False,
+            )
+            counts = self._apply_feed(feed, source_id=int(source["id"]))
+            completed = now_utc()
+            with self.storage.connect() as connection:
+                connection.execute(
+                    "UPDATE sync_runs SET completed_at=?, status='success', discovered=?, "
+                    "inserted=?, updated=?, unchanged=?, scope_changes=? WHERE id=?",
+                    (completed, len(programs), *counts, run_id),
+                )
+                connection.execute(
+                    "UPDATE discovery_sources SET last_attempt_at=?, last_success_at=?, "
+                    "last_status='success', last_error=NULL WHERE id=?",
+                    (completed, completed, source["id"]),
+                )
+            return SyncResult(
+                source_name=source["name"], status="success", discovered=len(programs),
+                inserted=counts[0], updated=counts[1], unchanged=counts[2],
+                scope_changes=counts[3],
+            )
+        except (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError, TypeError) as exc:
             completed = now_utc()
             error = str(exc)[:2_000]
             with self.storage.connect() as connection:
@@ -471,10 +743,15 @@ class DiscoveryService:
                     fetched_at=fetched_at,
                 )
                 seen_program_ids.add(program_id)
-                if feed.provenance == BUGCROWD_SOURCE_URI:
+                connector_name = {
+                    BUGCROWD_SOURCE_URI: "bugcrowd-api",
+                    HACKERONE_SOURCE_URI: "hackerone-api",
+                    INTIGRITI_SOURCE_URI: "intigriti-api",
+                }.get(feed.provenance)
+                if connector_name:
                     connection.execute(
-                        "UPDATE programs SET source_connector='bugcrowd-api' WHERE id=?",
-                        (program_id,),
+                        "UPDATE programs SET source_connector=? WHERE id=?",
+                        (connector_name, program_id),
                     )
                 if result == "inserted":
                     inserted += 1
@@ -561,6 +838,24 @@ class DiscoveryService:
     def _sync_lock(self) -> DiscoveryService._Lock:
         return self._Lock(self)
 
+
+
+def _safe_platform_url(value: object, hostname: str) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        if (
+            parsed.scheme == "https"
+            and parsed.hostname == hostname
+            and parsed.port in (None, 443)
+            and parsed.username is None
+            and parsed.password is None
+        ):
+            return value
+    except ValueError:
+        pass
+    return None
 
 def _upsert_program(
     connection: sqlite3.Connection,

@@ -26,12 +26,20 @@ SQLite. It does not infer that a listed program authorizes any testing.
 ### Current source support and limitations
 
 - Independent/local JSON feeds are supported for discovery and refresh.
-- HackerOne, Bugcrowd, and Intigriti connectors are present but deliberately
-  disabled. Publicly documented, authorized researcher-directory API endpoints
-  could not be verified for this use. ARES does not scrape platform pages, use
-  undocumented endpoints, or authenticate to a private program.
-- Each platform has a separate fail-closed connector. Discovering with no
-  enabled source reports the disabled sources and returns a non-zero exit code.
+- Authenticated, read-only researcher API synchronization is available for
+  HackerOne, Bugcrowd, and Intigriti. Each platform uses its documented
+  researcher API; ARES does not scrape platform pages or use company/admin APIs.
+- API sources are activated only by an explicit `ares programs api-sync PLATFORM`
+  command. Credentials are stored in the operating-system keyring.
+- HackerOne uses the researcher's API username and token. Intigriti uses its
+  Researcher API v1 beta token. Bugcrowd uses its researcher token.
+- A successful API import is not proof of permission. Visibility and invitation
+  state remain conservative. For HackerOne, Bugcrowd and Intigriti, any
+  non-public or unknown visibility also requires the explicit
+  `--invitation-verified` access attestation when authorizing the program. Every
+  program still requires a separate human review of the current official policy.
+- If no authenticated or local source is enabled, ARES reports unavailable
+  platform connectors rather than attempting website scraping.
 - `invitation_valid` is always fail-closed for imported data. A local file cannot
   prove a valid invitation.
 - Feed refresh never deletes a program. Only a feed explicitly marked
@@ -49,8 +57,10 @@ SQLite. It does not infer that a listed program authorizes any testing.
 - Scope, exclusions, and access-rule changes are recorded as
   `scope_changed` history entries and reported prominently after synchronization.
   Always check the current official policy before acting on a program.
-- Synchronization reads local files only. It does not make outbound requests,
-  even when ARES network mode is `direct` or `tor`.
+- Local JSON feed synchronization reads local files only. An explicitly
+  registered researcher API source makes authenticated HTTPS GET requests to
+  the relevant platform API. These API requests only retrieve program metadata
+  and scope; they never probe program assets.
 
 ### Local JSON feed
 
@@ -119,6 +129,46 @@ ares start [--once]
 Synchronization defaults to six hours. The interval can be set from 1 to 168
 hours. A database lock prevents concurrent synchronizations. Unchanged local
 feed content is hashed and skipped; failed imports preserve the last valid data.
+
+### Authenticated researcher API sources
+
+Configure credentials interactively (tokens are hidden while typing):
+
+```text
+ares credentials set hackerone
+ares credentials set bugcrowd
+ares credentials set intigriti
+ares credentials status hackerone
+ares credentials status bugcrowd
+ares credentials status intigriti
+```
+
+Preview accessible programs without importing them, or explicitly synchronize
+program metadata and published scope into SQLite:
+
+```text
+ares programs api-preview hackerone --limit 100
+ares programs api-preview bugcrowd --limit 100
+ares programs api-preview intigriti --limit 100
+ares programs api-sync hackerone
+ares programs api-sync bugcrowd
+ares programs api-sync intigriti
+```
+
+HackerOne uses the Hacker API's `GET /v1/hackers/programs` and
+`GET /v1/hackers/programs/{handle}/structured_scopes` endpoints. Intigriti
+uses the Researcher API v1 beta programs, detail, domains and rules-of-engagement
+endpoints. Bugcrowd uses its Hacker API engagements and scope endpoints.
+Pagination and bounded response sizes are enforced; redirects are rejected so
+credentials are not forwarded to another host. API error bodies and credentials
+are not written to logs.
+
+The Intigriti Researcher API is explicitly beta and may change. A missing or
+unrecognized scope version/eligibility flag is imported as `scope_unavailable`
+with no included targets. Unknown visibility never becomes public, and imported
+records always have `invitation_valid=false`. Scope import never creates a
+program authorization. Review the current platform policy and explicitly
+authorize the exact current scope yourself before any target activity.
 
 Official documentation reviewed:
 
@@ -417,22 +467,32 @@ ares mission run PROGRAM_ID --confirm-passive-discovery
 La découverte passive DNS/Certificate Transparency exige une option explicite.
 Aucun test actif de cible n'est lancé par une mission. Les contrôles actifs
 restent des commandes séparées avec autorisation et confirmation humaines.
-Les APIs chercheurs HackerOne, Bugcrowd et Intigriti sont documentées. Un premier
-client Bugcrowd en lecture seule permet de vérifier le jeton et de prévisualiser
-les engagements accessibles ; l'import/synchronisation vers le catalogue local et
-la récupération des périmètres restent à intégrer. Les connecteurs HackerOne et
-Intigriti restent à implémenter. Les jetons sont stockés dans le trousseau du
-système d'exploitation, jamais dans le dépôt ou la base SQLite.
+Les connecteurs chercheurs HackerOne, Bugcrowd et Intigriti sont implémentés.
+Ils utilisent les API officielles en lecture seule pour prévisualiser puis
+synchroniser les programmes et leurs périmètres dans le catalogue local.
+Les jetons sont stockés dans le trousseau du système d'exploitation, jamais
+dans le dépôt ou la base SQLite.
 
 ```text
+ares credentials set hackerone
 ares credentials set bugcrowd
+ares credentials set intigriti
+ares credentials status hackerone
 ares credentials status bugcrowd
+ares credentials status intigriti
+ares programs api-preview hackerone --limit 100
 ares programs api-preview bugcrowd --limit 100
-ares credentials delete bugcrowd
+ares programs api-preview intigriti --limit 100
+ares programs api-sync hackerone
+ares programs api-sync bugcrowd
+ares programs api-sync intigriti
 ```
 
-La prévisualisation est strictement en lecture seule. Elle n'ajoute pas encore
-les engagements à la base ARES et ne déclenche aucune reconnaissance.
+La synchronisation importe les métadonnées et le périmètre publié, mais ne
+crée jamais une autorisation et ne lance aucune mission. Un périmètre absent,
+ambigu ou masqué reste indisponible. Toute visibilité privée ou inconnue
+nécessite une attestation d'accès distincte, puis une revue humaine de la
+politique officielle et du périmètre courant.
 
     ares monitor cve add nginx
     ares monitor cve config --enabled enable --interval-hours 24

@@ -25,6 +25,15 @@ SAFE_TARGET_ACTIONS = frozenset(
 )
 
 ACTIVE_TARGET_ACTIONS = frozenset({"http_head", "tls_handshake", "active_scan"})
+RESEARCHER_PLATFORMS = frozenset({"hackerone", "bugcrowd", "intigriti"})
+
+
+def requires_access_confirmation(platform: object, visibility: object) -> bool:
+    platform_name = str(platform).casefold()
+    visibility_name = str(visibility).casefold()
+    return visibility_name == "private" or (
+        platform_name in RESEARCHER_PLATFORMS and visibility_name != "public"
+    )
 
 
 class ScopeError(ValueError):
@@ -81,14 +90,9 @@ class ScopeManager:
                 raise ScopeError(f"Unknown program id: {program_id}")
             if str(program["status"]).casefold() != "active":
                 raise ScopeError("Only programs with an active status can be approved")
-            requires_access_confirmation = (
-                str(program["visibility"]).casefold() == "private"
-                or (
-                    str(program["platform"]).casefold() == "bugcrowd"
-                    and str(program["visibility"]).casefold() != "public"
-                )
-            )
-            if requires_access_confirmation and not invitation_verified:
+            if requires_access_confirmation(
+                program["platform"], program["visibility"]
+            ) and not invitation_verified:
                 raise ScopeError(
                     "Private-program invitation or unknown-visibility access must be explicitly verified"
                 )
@@ -192,12 +196,8 @@ class ScopeManager:
                     ):
                         reason = "program scope changed since policy approval"
                     elif (
-                        (
-                            str(program["visibility"]).casefold() == "private"
-                            or (
-                                str(program["platform"]).casefold() == "bugcrowd"
-                                and str(program["visibility"]).casefold() != "public"
-                            )
+                        requires_access_confirmation(
+                            program["platform"], program["visibility"]
                         )
                         and not approval["invitation_verified"]
                     ):

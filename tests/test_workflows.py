@@ -153,6 +153,8 @@ def test_workflow_can_opt_in_to_passive_asset_inventory(tmp_path: Path):
     report_text = Path(result["report_path"]).read_text(encoding="utf-8")
     assert "Passive asset inventory" in report_text
     assert "example.test" in report_text
+    assert "\\n" not in report_text
+    assert "\n## Passive asset inventory\n" in report_text
 
 
 def test_mission_cli_requires_explicit_passive_discovery_flag():
@@ -191,3 +193,61 @@ def test_workflow_fails_closed_for_inactive_or_uninvited_programs(
         service.run(program_id)
 
     assert service.list_runs(program_id=program_id) == []
+
+
+@pytest.mark.parametrize("platform", ["hackerone", "intigriti"])
+def test_workflow_requires_verified_access_for_unknown_researcher_visibility(
+    tmp_path: Path, platform: str
+):
+    storage = Storage(tmp_path / "ares.db")
+    storage.migrate()
+    program_id = _program(storage)
+    with storage.connect() as connection:
+        connection.execute(
+            "UPDATE programs SET platform=?, visibility='unknown' WHERE id=?",
+            (platform, program_id),
+        )
+    service = WorkflowService(storage, report_dir=tmp_path / "reports")
+
+    with pytest.raises(WorkflowError, match="unknown-visibility access is not verified"):
+        service.run(program_id)
+
+    ScopeManager(storage).authorize_program(
+        program_id,
+        policy_reviewed=True,
+        invitation_verified=True,
+        note="Researcher access and current official policy verified",
+    )
+    result = service.run(program_id)
+    assert result["status"] == "completed"
+
+
+def test_mission_json_inventory_report_remains_valid_json(tmp_path: Path):
+    storage = Storage(tmp_path / "ares.db")
+    storage.migrate()
+    program_id = _program(storage)
+
+    class FakeAssetDiscovery:
+        def discover(self, requested_program_id, *, include_dns, include_certificates):
+            return type(
+                "Inventory",
+                (),
+                {
+                    "discovered": ({"asset": "example.test", "in_scope": True},),
+                    "issues": (),
+                },
+            )()
+
+    service = WorkflowService(
+        storage,
+        report_dir=tmp_path / "reports",
+        asset_discovery=FakeAssetDiscovery(),
+    )
+
+    result = service.run(program_id, report_format="json", discover_assets=True)
+    report_text = Path(result["report_path"]).read_text(encoding="utf-8")
+    report = json.loads(report_text)
+
+    assert report["mission"]["asset_inventory"]["discovered_count"] == 1
+    assert report["mission"]["active_target_probes"] == 0
+    assert not report_text.endswith("\\n")
