@@ -529,3 +529,24 @@ def test_dimension_mismatch_keeps_lexical_index_and_reports_partial_status(tmp_p
     assert repository.index_status()["indexed_documents"] == 2
     assert len(repository.index_status()["embedding_models"]) == 1
     assert repository.history(1)[0]["status"] == "partial"
+
+
+def test_answerer_falls_back_to_cited_excerpts_when_generation_fails(tmp_path):
+    from ares.rag.ollama import OllamaRagError
+
+    _storage, repository = _indexed_repository(tmp_path)
+
+    class UnavailableGenerator:
+        def generate(self, _question, _context):
+            raise OllamaRagError("Ollama request failed")
+
+    answer = RagAnswerer(
+        RagRetriever(repository),
+        generator=UnavailableGenerator(),
+    ).ask("remote code execution")
+
+    assert not answer.generated
+    assert answer.claims
+    assert answer.citations
+    assert [citation.reference_id for citation in answer.citations] == ["S1"]
+    assert any("using source excerpts" in warning for warning in answer.warnings)
