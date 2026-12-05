@@ -467,22 +467,28 @@ ares mission run PROGRAM_ID --confirm-passive-discovery
 La découverte passive DNS/Certificate Transparency exige une option explicite.
 Aucun test actif de cible n'est lancé par une mission. Les contrôles actifs
 restent des commandes séparées avec autorisation et confirmation humaines.
-Les APIs chercheurs HackerOne, Bugcrowd et Intigriti sont documentées. Un premier
-client Bugcrowd en lecture seule permet de vérifier le jeton et de prévisualiser
-les engagements accessibles ; l'import/synchronisation vers le catalogue local et
-la récupération des périmètres restent à intégrer. Les connecteurs HackerOne et
-Intigriti restent à implémenter. Les jetons sont stockés dans le trousseau du
-système d'exploitation, jamais dans le dépôt ou la base SQLite.
+Les connecteurs chercheurs HackerOne, Bugcrowd et Intigriti sont implémentés.
+Ils utilisent les API officielles en lecture seule pour prévisualiser puis
+synchroniser les programmes et leurs périmètres dans le catalogue local.
+Les jetons sont stockés dans le trousseau du système d'exploitation, jamais
+dans le dépôt ou la base SQLite.
 
 ```text
-ares credentials set bugcrowd
-ares credentials status bugcrowd
+ares credentials set hackerone|bugcrowd|intigriti
+ares credentials status hackerone|bugcrowd|intigriti
+ares programs api-preview hackerone --limit 100
 ares programs api-preview bugcrowd --limit 100
-ares credentials delete bugcrowd
+ares programs api-preview intigriti --limit 100
+ares programs api-sync hackerone
+ares programs api-sync bugcrowd
+ares programs api-sync intigriti
 ```
 
-La prévisualisation est strictement en lecture seule. Elle n'ajoute pas encore
-les engagements à la base ARES et ne déclenche aucune reconnaissance.
+La synchronisation importe les métadonnées et le périmètre publié, mais ne
+crée jamais une autorisation et ne lance aucune mission. Un périmètre absent,
+ambigu ou masqué reste indisponible. Toute visibilité privée ou inconnue
+nécessite une attestation d'accès distincte, puis une revue humaine de la
+politique officielle et du périmètre courant.
 
     ares monitor cve add nginx
     ares monitor cve config --enabled enable --interval-hours 24
