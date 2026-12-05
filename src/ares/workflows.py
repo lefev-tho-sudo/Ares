@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .analysis import AnalysisService
-from .phase3.scope import ScopeManager
+from .phase3.scope import ScopeManager, requires_access_confirmation
 from .storage import Storage
 
 
@@ -297,7 +297,7 @@ class WorkflowService:
     ) -> tuple[dict[str, Any], str]:
         with self.storage.connect() as connection:
             program_row = connection.execute(
-                "SELECT id, name, status, visibility, invitation_valid FROM programs WHERE id=?",
+                "SELECT id, name, status, visibility, platform FROM programs WHERE id=?",
                 (program_id,),
             ).fetchone()
             if program_row is None:
@@ -309,8 +309,6 @@ class WorkflowService:
             ).fetchall()
         if program_row["status"] != "active":
             raise WorkflowError("Workflow denied: program is not active")
-        if program_row["visibility"] == "private" and not program_row["invitation_valid"]:
-            raise WorkflowError("Workflow denied: private program invitation is not verified")
         included_rules = [
             row for row in scope_rows
             if row["rule_type"] == "included" and row["allowed"]
@@ -321,6 +319,14 @@ class WorkflowService:
         approval = scope.approval(program_id)
         if approval is None or not approval["policy_reviewed"]:
             raise WorkflowError("Workflow denied: program policy is not approved")
+        if (
+            requires_access_confirmation(program_row["platform"], program_row["visibility"])
+            and not approval["invitation_verified"]
+        ):
+            raise WorkflowError(
+                "Workflow denied: private-program invitation is not verified "
+                "or unknown-visibility access is not verified"
+            )
         target = str(included_rules[0]["rule"])
         decision = scope.check(
             program_id, target, action="passive_recon", active=False

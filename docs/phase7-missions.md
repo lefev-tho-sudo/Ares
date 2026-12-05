@@ -44,7 +44,7 @@ Before creating a mission run, ARES requires:
 - at least one included scope rule exists;
 - a human has recorded review of the official program policy;
 - the scope approval fingerprint still matches the current rules;
-- a private program has a verified invitation flag.
+- a private program, or a researcher-platform program with non-public/unknown visibility, has an explicit verified-access attestation in its scope approval.
 
 Any failure stops the workflow before a run is created. A change to included or
 excluded scope rules invalidates the approval and requires another human review.
@@ -86,23 +86,35 @@ The API references are available at
 [Bugcrowd Hacker API](https://docs.bugcrowd.com/hacker-api/getting-started/),
 and [Intigriti Researcher API](https://kb.intigriti.com/en/articles/8529303-intigriti-researcher-api).
 
-ARES has not yet implemented these authenticated connectors. It does not scrape
-platform websites or guess undocumented endpoints. Until the connector
-implementation is completed and tested, the supported intake remains a
-user-selected local JSON feed:
+Phase 8 adds authenticated, read-only researcher API clients for HackerOne
+and Intigriti alongside the existing Bugcrowd synchronization. The supported
+intake paths are the explicit `ares programs api-sync PLATFORM` commands and
+user-selected local JSON feeds:
 
 ```text
+ares credentials set hackerone
+ares credentials set bugcrowd
+ares credentials set intigriti
+ares programs api-preview hackerone --limit 100
+ares programs api-preview intigriti --limit 100
+ares programs api-sync hackerone
+ares programs api-sync bugcrowd
+ares programs api-sync intigriti
 ares programs discover --file programs.json --name reviewed-export
 ares programs list
 ares programs show PROGRAM_ID
 ```
 
-The feed is an import source, not a proof of permission. Imported private
-programs remain blocked until a valid invitation is explicitly verified and
-recorded. Before enabling direct platform integration, ARES needs secure token storage,
-endpoint and terms verification, pagination/rate-limit handling, response
-normalization, and tests using mocked responses. Credentials must never be
-placed in a feed file or committed.
+Credentials are stored in the operating-system keyring. HackerOne requires the
+researcher's API username and token; Intigriti uses its Researcher API v1 beta
+token. The API clients perform bounded HTTPS GET requests, paginate results,
+reject redirects, and never write credentials or raw error bodies to logs.
+The Intigriti API is beta and its schema may change; unrecognized scope
+eligibility is imported as unavailable rather than guessed. Imported data is
+not proof of permission: visibility remains conservative, invitations are
+never inferred, and a human must separately review and authorize the current
+official policy and exact scope. API synchronization does not launch missions,
+reconnaissance, active checks, or submissions.
 
 ## Current boundaries
 

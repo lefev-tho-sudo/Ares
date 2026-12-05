@@ -191,3 +191,30 @@ def test_workflow_fails_closed_for_inactive_or_uninvited_programs(
         service.run(program_id)
 
     assert service.list_runs(program_id=program_id) == []
+
+
+@pytest.mark.parametrize("platform", ["hackerone", "intigriti"])
+def test_workflow_requires_verified_access_for_unknown_researcher_visibility(
+    tmp_path: Path, platform: str
+):
+    storage = Storage(tmp_path / "ares.db")
+    storage.migrate()
+    program_id = _program(storage)
+    with storage.connect() as connection:
+        connection.execute(
+            "UPDATE programs SET platform=?, visibility='unknown' WHERE id=?",
+            (platform, program_id),
+        )
+    service = WorkflowService(storage, report_dir=tmp_path / "reports")
+
+    with pytest.raises(WorkflowError, match="unknown-visibility access is not verified"):
+        service.run(program_id)
+
+    ScopeManager(storage).authorize_program(
+        program_id,
+        policy_reviewed=True,
+        invitation_verified=True,
+        note="Researcher access and current official policy verified",
+    )
+    result = service.run(program_id)
+    assert result["status"] == "completed"

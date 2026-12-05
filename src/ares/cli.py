@@ -19,7 +19,7 @@ from .phase3.analyzer import SecurityAnalyzer
 from .phase3.assets import AssetDiscovery
 from .phase3.recon import HTTPObservation, ReconEngine, TLSObservation
 from .phase3.reports import ReportGenerator, REPORT_FORMATS
-from .phase3.scope import ScopeError, ScopeManager
+from .phase3.scope import ScopeError, ScopeManager, requires_access_confirmation
 from .phase4.models import AnalysisStatus
 from .phase4.service import IntelligenceService
 from .storage import Storage
@@ -332,11 +332,11 @@ def build_parser() -> argparse.ArgumentParser:
         dest="credentials_command", required=True
     )
     credentials_set = credentials_sub.add_parser("set", help="Store a researcher API token securely")
-    credentials_set.add_argument("platform", choices=["bugcrowd"])
+    credentials_set.add_argument("platform", choices=["bugcrowd", "hackerone", "intigriti"])
     credentials_delete = credentials_sub.add_parser("delete", help="Delete a stored API token")
-    credentials_delete.add_argument("platform", choices=["bugcrowd"])
+    credentials_delete.add_argument("platform", choices=["bugcrowd", "hackerone", "intigriti"])
     credentials_status = credentials_sub.add_parser("status", help="Check whether a token is configured")
-    credentials_status.add_argument("platform", choices=["bugcrowd"])
+    credentials_status.add_argument("platform", choices=["bugcrowd", "hackerone", "intigriti"])
 
     programs = subparsers.add_parser("programs", help="Discover and manage programs")
     programs_sub = programs.add_subparsers(dest="programs_command", required=True)
@@ -346,12 +346,12 @@ def build_parser() -> argparse.ArgumentParser:
     api_preview = programs_sub.add_parser(
         "api-preview", help="Preview engagements available through an authenticated researcher API"
     )
-    api_preview.add_argument("platform", choices=["bugcrowd"])
+    api_preview.add_argument("platform", choices=["bugcrowd", "hackerone", "intigriti"])
     api_preview.add_argument("--limit", type=int, default=100)
     api_sync = programs_sub.add_parser(
         "api-sync", help="Synchronize authenticated researcher API programs and published scope"
     )
-    api_sync.add_argument("platform", choices=["bugcrowd"])
+    api_sync.add_argument("platform", choices=["bugcrowd", "hackerone", "intigriti"])
     listing = programs_sub.add_parser("list", help="List stored programs")
     listing.add_argument("--platform")
     search = programs_sub.add_parser("search", help="Search stored programs")
@@ -926,8 +926,12 @@ def main(argv: list[str] | None = None) -> int:
                     ).fetchall()
                     included = len(scope_rows)
                     first_scope_rule = scope_rows[0]["rule"] if scope_rows else None
+                access_confirmation_required = requires_access_confirmation(
+                    program["platform"], program["visibility"]
+                )
                 invitation_verified = (
-                    program["visibility"] != "private" or bool(program["invitation_valid"])
+                    not access_confirmation_required
+                    or bool(approval and approval["invitation_verified"])
                 )
                 scope_current = bool(
                     approval and approval["policy_reviewed"] and first_scope_rule
@@ -1456,23 +1460,41 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             secret_name = f"researcher_api:{args.platform}:token"
+            username_name = "researcher_api:hackerone:username"
             secrets = SecretStore()
             if args.credentials_command == "set":
-                token = getpass(f"{args.platform.title()} researcher API token: ").strip()
-                if not token:
-                    raise ValueError("An empty API token cannot be stored")
-                secrets.set(secret_name, token)
-                print(f"{args.platform.title()} API token stored in the OS keyring")
-            elif args.credentials_command == "delete":
-                if secrets.get(secret_name) is None:
-                    print(f"{args.platform.title()} API token was not configured")
+                if args.platform == "hackerone":
+                    username = input("HackerOne API username: ").strip()
+                    if not username:
+                        raise ValueError("A HackerOne API username is required")
+                    token = getpass("HackerOne researcher API token: ").strip()
+                    if not token:
+                        raise ValueError("An empty API token cannot be stored")
+                    secrets.set(username_name, username)
                 else:
-                    secrets.delete(secret_name)
-                    print(f"{args.platform.title()} API token deleted")
-            else:
+                    token = getpass(f"{args.platform.title()} researcher API token: ").strip()
+                    if not token:
+                        raise ValueError("An empty API token cannot be stored")
+                secrets.set(secret_name, token)
+                print(f"{args.platform.title()} API credentials stored in the OS keyring")
+            elif args.credentials_command == "delete":
+                names = [secret_name, username_name] if args.platform == "hackerone" else [secret_name]
+                deleted = False
+                for name in names:
+                    if secrets.get(name) is not None:
+                        secrets.delete(name)
+                        deleted = True
                 print(
-                    f"{args.platform.title()} API token: "
-                    f"{'configured' if secrets.get(secret_name) else 'not configured'}"
+                    f"{args.platform.title()} API credentials deleted"
+                    if deleted else f"{args.platform.title()} API credentials were not configured"
+                )
+            else:
+                configured = bool(secrets.get(secret_name))
+                if args.platform == "hackerone":
+                    configured = configured and bool(secrets.get(username_name))
+                print(
+                    f"{args.platform.title()} API credentials: "
+                    f"{'configured' if configured else 'not configured'}"
                 )
             return 0
         except Exception as exc:
@@ -1484,39 +1506,56 @@ def main(argv: list[str] | None = None) -> int:
         service = DiscoveryService(storage)
         try:
             if args.programs_command == "api-sync":
-                if args.platform != "bugcrowd":
-                    raise ValueError("Unsupported researcher API platform")
-                return int(not _print_sync_results(service.sync_bugcrowd()))
+                sync_methods = {
+                    "bugcrowd": service.sync_bugcrowd,
+                    "hackerone": service.sync_hackerone,
+                    "intigriti": service.sync_intigriti,
+                }
+                return int(not _print_sync_results(sync_methods[args.platform]()))
             if args.programs_command == "api-preview":
-                from .discovery.api import BugcrowdResearcherAPI
                 from .secrets import SecretStore
 
-                token = SecretStore().get("researcher_api:bugcrowd:token")
-                if not token:
-                    raise ValueError(
-                        "No Bugcrowd token configured. Run: ares credentials set bugcrowd"
-                    )
-                records = BugcrowdResearcherAPI(token).list_engagements(limit=args.limit)
+                secrets = SecretStore()
+                if args.platform == "bugcrowd":
+                    from .discovery.api import BugcrowdResearcherAPI
+                    token = secrets.get("researcher_api:bugcrowd:token")
+                    if not token:
+                        raise ValueError("No Bugcrowd token configured. Run: ares credentials set bugcrowd")
+                    records = BugcrowdResearcherAPI(token).list_engagements(limit=args.limit)
+                    preview = [
+                        {"id": item.external_id, "name": item.name, "code": item.code,
+                         "state": item.state, "type": item.engagement_type,
+                         "updated_at": item.updated_at, "scope_available": bool(item.scope_url)}
+                        for item in records
+                    ]
+                elif args.platform == "hackerone":
+                    from .discovery.researcher_apis import HackerOneResearcherAPI
+                    username = secrets.get("researcher_api:hackerone:username")
+                    token = secrets.get("researcher_api:hackerone:token")
+                    if not username or not token:
+                        raise ValueError("HackerOne credentials missing. Run: ares credentials set hackerone")
+                    records = HackerOneResearcherAPI(username, token).list_programs(limit=args.limit)
+                    preview = [
+                        {"id": item.get("id"), "handle": item["attributes"].get("handle"),
+                         "name": item["attributes"].get("name"),
+                         "submission_state": item["attributes"].get("submission_state")}
+                        for item in records
+                    ]
+                else:
+                    from .discovery.researcher_apis import IntigritiResearcherAPI
+                    token = secrets.get("researcher_api:intigriti:token")
+                    if not token:
+                        raise ValueError("Intigriti token missing. Run: ares credentials set intigriti")
+                    records = IntigritiResearcherAPI(token).list_programs(limit=args.limit)
+                    preview = [
+                        {"id": item.get("id"), "handle": item.get("handle"), "name": item.get("name"),
+                         "status": item.get("status")}
+                        for item in records
+                    ]
                 print(json.dumps(
-                    {
-                        "platform": "bugcrowd",
-                        "mode": "read_only_preview",
-                        "count": len(records),
-                        "engagements": [
-                            {
-                                "id": item.external_id,
-                                "name": item.name,
-                                "code": item.code,
-                                "state": item.state,
-                                "type": item.engagement_type,
-                                "updated_at": item.updated_at,
-                                "scope_available": bool(item.scope_url),
-                            }
-                            for item in records
-                        ],
-                    },
-                    indent=2,
-                    ensure_ascii=False,
+                    {"platform": args.platform, "mode": "read_only_preview",
+                     "count": len(preview), "programs": preview},
+                    indent=2, ensure_ascii=False,
                 ))
                 return 0
             if args.programs_command == "discover":

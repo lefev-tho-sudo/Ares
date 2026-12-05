@@ -603,3 +603,30 @@ def test_active_actions_require_active_mode_and_explicit_confirmation(tmp_path: 
             human_approved=True,
         )
         assert confirmed_decision.allowed
+
+
+@pytest.mark.parametrize("platform", ["hackerone", "bugcrowd", "intigriti"])
+def test_unknown_researcher_program_visibility_requires_explicit_access_confirmation(
+    tmp_path: Path, platform: str
+):
+    storage, program_id = _database(tmp_path, visibility="unknown")
+    with storage.connect() as connection:
+        connection.execute(
+            "UPDATE programs SET platform=? WHERE id=?", (platform, program_id)
+        )
+    scope = ScopeManager(storage)
+
+    with pytest.raises(ScopeError, match="unknown-visibility access"):
+        scope.authorize_program(
+            program_id,
+            policy_reviewed=True,
+            note="Official policy reviewed",
+        )
+
+    scope.authorize_program(
+        program_id,
+        policy_reviewed=True,
+        invitation_verified=True,
+        note="Official policy and researcher access explicitly verified",
+    )
+    assert scope.check(program_id, "https://example.test").allowed

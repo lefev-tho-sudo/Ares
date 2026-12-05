@@ -23,7 +23,7 @@ class ConnectorDisabledError(RuntimeError):
 
 
 class DisabledPlatformConnector:
-    """A deliberate placeholder until authenticated researcher API support ships."""
+    """A fail-closed fallback until the user explicitly activates an API source."""
 
     name: str
 
@@ -40,9 +40,9 @@ class HackerOneConnector(DisabledPlatformConnector):
 
     def __init__(self) -> None:
         super().__init__(
-            "The official Hacker API documents GET /v1/hackers/programs and requires "
-            "researcher API credentials. The authenticated connector is not yet "
-            "implemented; public website scraping is intentionally not used.",
+            "Authenticated read-only synchronization is available through "
+            "'ares programs api-sync hackerone'. This disabled fallback is retained "
+            "until the researcher credentials are explicitly configured.",
             "https://api.hackerone.com/getting-started-hacker-api/",
         )
 
@@ -65,9 +65,9 @@ class IntigritiConnector(DisabledPlatformConnector):
 
     def __init__(self) -> None:
         super().__init__(
-            "The Intigriti Researcher API v1 is documented as beta and uses token "
-            "authentication. The authenticated connector is not yet implemented; "
-            "no website scraping is performed.",
+            "Authenticated read-only synchronization is available through "
+            "'ares programs api-sync intigriti'. The Researcher API v1 is beta; "
+            "this disabled fallback requires explicit credential setup.",
             "https://kb.intigriti.com/en/articles/8529303-intigriti-researcher-api",
         )
 
