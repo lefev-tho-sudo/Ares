@@ -474,8 +474,12 @@ Les jetons sont stockés dans le trousseau du système d'exploitation, jamais
 dans le dépôt ou la base SQLite.
 
 ```text
-ares credentials set hackerone|bugcrowd|intigriti
-ares credentials status hackerone|bugcrowd|intigriti
+ares credentials set hackerone
+ares credentials set bugcrowd
+ares credentials set intigriti
+ares credentials status hackerone
+ares credentials status bugcrowd
+ares credentials status intigriti
 ares programs api-preview hackerone --limit 100
 ares programs api-preview bugcrowd --limit 100
 ares programs api-preview intigriti --limit 100
