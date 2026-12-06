@@ -413,6 +413,8 @@ localement; sa synchronisation reste une action séparée. Une synchronisation
 qui peut contacter une API chercheur (HackerOne, Bugcrowd ou Intigriti)
 demande confirmation et requiert le mode réseau `direct`. Les connexions
 Ollama sont uniquement vérifiées pour afficher leur état.
+Les API chercheurs se configurent depuis la CLI, où leurs identifiants restent
+dans le trousseau du système; l’interface synchronise les sources déjà activées.
 
 L'interface ne lance pas de sonde de cible, n'envoie aucun rapport et n'inclut
 pas de données de démonstration. Elle reste une interface web locale

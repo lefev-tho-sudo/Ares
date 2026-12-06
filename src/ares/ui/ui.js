@@ -524,7 +524,10 @@ async function syncPrograms(button) {
     body: { confirm_external: remoteEnabled },
   });
   await loadPrograms();
-  showToast(results.map((result) => `${result.source_name}: ${result.status}`).join(" · ") || "Aucune source activée.");
+  const summary = results.map((result) => (
+    `${result.source_name}: ${result.status}${result.error ? ` — ${result.error.slice(0, 160)}` : ""}`
+  )).join(" · ");
+  showToast(summary || "Aucune source activée.");
 }
 
 async function importFeed(file) {
@@ -655,6 +658,8 @@ document.getElementById("feed-file").addEventListener("change", async (event) =>
 });
 
 async function initialize() {
+  document.getElementById("main-pane").innerHTML =
+    html`<div class="empty-state">Connexion aux services ARES…</div>`;
   try {
     await loadState();
     await Promise.all([
