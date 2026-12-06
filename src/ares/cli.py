@@ -509,6 +509,15 @@ def build_parser() -> argparse.ArgumentParser:
     monitor_cve_sub.add_parser("run")
     monitor_cve_sub.add_parser("run-due")
     subparsers.add_parser("dashboard", help="Show the read-only Phase 7 dashboard")
+    ui = subparsers.add_parser(
+        "ui", help="Open the authenticated local ARES graphical interface"
+    )
+    ui.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="Loopback port for the local UI server (default: 8765)",
+    )
     return parser
 
 
@@ -551,6 +560,11 @@ def initialize() -> tuple[Settings, Storage, Logger]:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     settings, storage, logger = initialize()
+
+    if args.command == "ui":
+        from .ui.server import run_ui
+
+        return run_ui(settings, storage, logger, port=args.port)
 
     if args.command == "start":
         print(f"ARES {__import__('ares').__version__} initialized")

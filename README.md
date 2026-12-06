@@ -397,9 +397,34 @@ Database migrations run through ARES on startup and are recorded by the schema
 version. Qwen remains local and unchanged; check or replace it manually only
 after verifying available disk space and compatibility.
 
-## Development setup
+## Interface graphique locale
+
+L'interface HTML/CSS ARES peut être ouverte avec `ares ui`. Le serveur local
+écoute uniquement sur `127.0.0.1`; l'interface et ses requêtes API utilisent un
+jeton de lancement à usage unique et un cookie de session local temporaire,
+sans CORS ni dépendance à un service distant. Les données affichées proviennent
+des services et du stockage ARES existants.
+
+Les onglets permettent de consulter les programmes et leurs périmètres, de
+confirmer une autorisation après revue humaine, de lancer un workflow local,
+de consulter et enregistrer les revues CVE, et de générer ou exporter des
+rapports locaux. L'importation de feed accepte un fichier JSON sélectionné
+localement; sa synchronisation reste une action séparée. Une synchronisation
+qui peut contacter une API chercheur (HackerOne, Bugcrowd ou Intigriti)
+demande confirmation et requiert le mode réseau `direct`. Les connexions
+Ollama sont uniquement vérifiées pour afficher leur état.
+
+L'interface ne lance pas de sonde de cible, n'envoie aucun rapport et n'inclut
+pas de données de démonstration. Elle reste une interface web locale
+indépendante; ARES ne fournit pas encore d'application Electron.
+
+```text
+ares ui [--port 8765]
+```
 
 Requires Python 3.13 or newer.
+
+## Development setup
 
 ```bash
 python3 -m venv .venv
