@@ -194,7 +194,8 @@ class _UIRequestHandler(BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError, FeedValidationError) as exc:
             self._send_json(400, {"error": str(exc)})
         except (OSError, sqlite3.Error) as exc:
-            self.server.logger.exception("ARES UI operation failed: %s", self.path)
+            path = urllib.parse.urlsplit(self.path).path
+            self.server.logger.exception("ARES UI operation failed: %s", path)
             self._send_json(500, {"error": str(exc)})
 
     def log_message(self, fmt: str, *args: object) -> None:
@@ -436,7 +437,7 @@ class _UIRequestHandler(BaseHTTPRequestHandler):
             raise ValueError(f"Feed exceeds the {MAX_FEED_BYTES}-byte size limit")
         try:
             payload = json.loads(content)
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, RecursionError) as exc:
             raise FeedValidationError(f"Invalid JSON feed: {exc}") from exc
         feed_dir = self.server.settings.home / "feeds"
         feed_dir.mkdir(parents=True, exist_ok=True)
