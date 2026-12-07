@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from logging import Logger
 from pathlib import Path
 from typing import Sequence
@@ -551,6 +553,14 @@ def initialize() -> tuple[Settings, Storage, Logger]:
     settings.home.mkdir(parents=True, exist_ok=True)
     storage = Storage(settings.db_path)
     storage.migrate()
+    if "ARES_OLLAMA_URL" not in os.environ:
+        stored_url = storage.get_setting("ui.ollama_url")
+        if stored_url:
+            settings = replace(settings, ollama_url=stored_url)
+    if "ARES_OLLAMA_MODEL" not in os.environ:
+        stored_model = storage.get_setting("ui.ollama_model")
+        if stored_model:
+            settings = replace(settings, ollama_model=stored_model)
     if storage.get_setting("network_mode") is None:
         storage.set_setting("network_mode", settings.network_mode.value)
     logger = configure_logging(settings.log_path)

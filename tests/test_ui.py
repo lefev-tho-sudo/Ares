@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from ares.adaptive import AdaptiveService
 from ares.config import NetworkMode, Settings
 from ares.storage import Storage
 from ares.ui.server import AresUIServer, create_server
@@ -329,3 +330,130 @@ def test_ui_human_attestation_and_local_report_use_ares_services(
     )
     assert status == 200
     assert "Reviewed program" in json.loads(body)["content"]
+
+
+def test_ui_dashboard_and_memory_read_real_local_data(ui_server: AresUIServer):
+    adaptive = AdaptiveService(ui_server.storage)
+    experience = adaptive.add_experience(
+        "review_note",
+        "A validated local observation",
+        evidence={"source": "local test"},
+        human_validated=True,
+    )
+    adaptive.add_experience(
+        "review_note",
+        "A separate unvalidated observation",
+        human_validated=False,
+    )
+
+    status, _, body = _request(
+        ui_server,
+        "/api/dashboard",
+        token=ui_server.token,
+    )
+
+    assert status == 200
+    dashboard = json.loads(body)
+    assert dashboard["counts"]["programs"] == 0
+    assert len(dashboard["charts"]["days"]) == 14
+    assert "system" in dashboard and "recent_activity" in dashboard
+
+    status, _, body = _request(
+        ui_server,
+        "/api/memory?search=validated&validation=validated&type=review_note",
+        token=ui_server.token,
+    )
+
+    assert status == 200
+    memory = json.loads(body)
+    assert [item["id"] for item in memory["experiences"]] == [experience["id"]]
+
+    status, _, body = _request(
+        ui_server,
+        f"/api/memory/experiences/{experience['id']}",
+        token=ui_server.token,
+    )
+
+    assert status == 200
+    assert json.loads(body)["evidence"] == {"source": "local test"}
+
+    status, _, body = _request(
+        ui_server,
+        "/api/settings",
+        token=ui_server.token,
+    )
+    assert status == 200
+    settings = json.loads(body)
+    assert settings["system"]["database"]["status"] == "healthy"
+    assert settings["ai"]["url"] == ui_server.settings.ollama_url
+
+
+def test_ui_ollama_settings_reject_non_loopback_and_backup_requires_confirmation(
+    ui_server: AresUIServer,
+):
+    origin = f"http://127.0.0.1:{ui_server.server_port}"
+    status, _, body = _request(
+        ui_server,
+        "/api/settings",
+        method="POST",
+        body={
+            "ollama_url": "http://example.com:11434",
+            "ollama_model": "qwen-test",
+        },
+        token=ui_server.token,
+        origin=origin,
+    )
+
+    assert status == 400
+    assert "loopback" in json.loads(body)["error"]
+    assert ui_server.storage.get_setting("ui.ollama_url") is None
+
+    status, _, body = _request(
+        ui_server,
+        "/api/settings/backup",
+        method="POST",
+        body={"confirmed": False},
+        token=ui_server.token,
+        origin=origin,
+    )
+    assert status == 400
+
+    status, _, body = _request(
+        ui_server,
+        "/api/settings/backup",
+        method="POST",
+        body={"confirmed": True},
+        token=ui_server.token,
+        origin=origin,
+    )
+
+    assert status == 201
+    backup = json.loads(body)
+    assert backup["name"].endswith(".sqlite3")
+    assert (ui_server.settings.backup_dir / backup["name"]).is_file()
+
+
+def test_initialize_loads_saved_ollama_settings_with_environment_priority(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    from ares.cli import initialize
+
+    home = tmp_path / "ares-home"
+    monkeypatch.setenv("ARES_HOME", str(home))
+    monkeypatch.delenv("ARES_OLLAMA_URL", raising=False)
+    monkeypatch.delenv("ARES_OLLAMA_MODEL", raising=False)
+    storage = Storage(home / "data" / "ares.db")
+    storage.migrate()
+    storage.set_setting("ui.ollama_url", "http://localhost:11435")
+    storage.set_setting("ui.ollama_model", "saved-model")
+
+    settings, initialized_storage, _ = initialize()
+    assert settings.ollama_url == "http://localhost:11435"
+    assert settings.ollama_model == "saved-model"
+
+    monkeypatch.setenv("ARES_OLLAMA_URL", "http://127.0.0.1:11436")
+    monkeypatch.setenv("ARES_OLLAMA_MODEL", "environment-model")
+    settings, initialized_storage, _ = initialize()
+    assert settings.ollama_url == "http://127.0.0.1:11436"
+    assert settings.ollama_model == "environment-model"

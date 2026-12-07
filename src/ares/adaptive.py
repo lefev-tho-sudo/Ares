@@ -11,6 +11,19 @@ class AdaptiveError(ValueError):
 def _now():
     return datetime.now(timezone.utc).isoformat()
 
+
+def _validate_date_filter(value, field):
+    if not isinstance(value, str) or len(value) != 10:
+        raise AdaptiveError(f"{field} must use YYYY-MM-DD format")
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+    except ValueError as exc:
+        raise AdaptiveError(f"{field} must use YYYY-MM-DD format") from exc
+
+
+def _escape_like(value):
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
 class AdaptiveService:
     """Human-gated Phase 7 memory, public CVE monitoring and model evaluation."""
     def __init__(self, storage: Storage):
@@ -151,12 +164,57 @@ class AdaptiveService:
         return {"id":identity,"experience_type":experience_type,"description":description,
             "validated":human_validated,"created_at":now}
 
-    def list_experiences(self, validated_only=False, limit=100):
+    def list_experiences(
+        self,
+        validated_only=False,
+        limit=100,
+        *,
+        query="",
+        experience_type=None,
+        validation="all",
+        date_from=None,
+        date_to=None,
+    ):
         if isinstance(limit,bool) or not 1<=limit<=500:
             raise AdaptiveError("Limit must be between 1 and 500")
-        sql="SELECT * FROM learning_experiences"+(" WHERE validated=1" if validated_only else "")+" ORDER BY id DESC LIMIT ?"
+        if not isinstance(query, str) or len(query) > 200:
+            raise AdaptiveError("Experience search is limited to 200 characters")
+        if experience_type is not None and (
+            not isinstance(experience_type, str) or len(experience_type) > 80
+        ):
+            raise AdaptiveError("Experience type is invalid")
+        if validation not in {"all", "validated", "unvalidated"}:
+            raise AdaptiveError("Validation filter must be all, validated, or unvalidated")
+        if validated_only:
+            validation = "validated"
+        conditions, parameters = [], []
+        if query.strip():
+            conditions.append(
+                "(description LIKE ? ESCAPE '\\' OR experience_type LIKE ? ESCAPE '\\')"
+            )
+            pattern = f"%{_escape_like(query.strip())}%"
+            parameters.extend((pattern, pattern))
+        if experience_type:
+            conditions.append("experience_type = ? COLLATE NOCASE")
+            parameters.append(experience_type)
+        if validation != "all":
+            conditions.append("validated = ?")
+            parameters.append(int(validation == "validated"))
+        for field, value, operator in (
+            ("date_from", date_from, ">="),
+            ("date_to", date_to, "<="),
+        ):
+            if value is not None:
+                _validate_date_filter(value, field)
+                conditions.append(f"substr(created_at, 1, 10) {operator} ?")
+                parameters.append(value)
+        if date_from is not None and date_to is not None and date_from > date_to:
+            raise AdaptiveError("date_from must not be later than date_to")
+        where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+        sql = "SELECT * FROM learning_experiences" + where + " ORDER BY id DESC LIMIT ?"
+        parameters.append(limit)
         with self.storage.connect() as db:
-            rows=db.execute(sql,(limit,)).fetchall()
+            rows=db.execute(sql,parameters).fetchall()
         output=[]
         for row in rows:
             try: evidence=json.loads(row["evidence_json"])
@@ -165,6 +223,28 @@ class AdaptiveService:
                 "description":row["description"],"evidence":evidence,"validated":bool(row["validated"]),
                 "created_at":row["created_at"]})
         return output
+
+    def get_experience(self, experience_id):
+        if isinstance(experience_id, bool) or not isinstance(experience_id, int) or experience_id < 1:
+            raise AdaptiveError("Experience id must be positive")
+        with self.storage.connect() as db:
+            row = db.execute(
+                "SELECT * FROM learning_experiences WHERE id=?", (experience_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            evidence = json.loads(row["evidence_json"])
+        except (TypeError, json.JSONDecodeError):
+            evidence = {"invalid_evidence": True}
+        return {
+            "id": int(row["id"]),
+            "experience_type": row["experience_type"],
+            "description": row["description"],
+            "evidence": evidence,
+            "validated": bool(row["validated"]),
+            "created_at": row["created_at"],
+        }
 
     def recommendation_performance(self):
         with self.storage.connect() as db:
